@@ -15,6 +15,7 @@ const LICENSE_TRANSITIONS = {
   ACTIVE:    { SUSPENDED: 'SUSPENDED' },
 };
 const { COMPANY_TYPES, TAX_TYPES } = require('../utils/companyTypes');
+const DEPLOYMENT_TYPES = ['CLOUD', 'LOCAL']; // operator-set; mirrors lib/installStatus.js
 const { provisionByType, rollbackBusiness, createProvisionedBusiness } = require('../utils/provisionBusiness');
 const { assertBusinessAccess, assertBusinessDataAccess, ownedWhere } = require('../utils/businessAccess');
 
@@ -132,8 +133,9 @@ exports.get = async (req, res, next) => {
 // business is created as before (cloned COA, no type-specific setup).
 exports.create = async (req, res, next) => {
   try {
-    const { code, name, tin, address, phone, email, companyType, taxType, booksStartDate } = req.body;
+    const { code, name, tin, address, phone, email, companyType, taxType, booksStartDate, deploymentType } = req.body;
     if (!code || !name) throw createError('code and name are required', 400);
+    if (deploymentType && !DEPLOYMENT_TYPES.includes(deploymentType)) throw createError('Invalid deployment type', 400);
     if (companyType && !COMPANY_TYPES[companyType]) throw createError('Invalid company type', 400);
     if (taxType && !TAX_TYPES.includes(taxType)) throw createError('Invalid tax type', 400);
 
@@ -142,6 +144,7 @@ exports.create = async (req, res, next) => {
         code: code.toUpperCase(), name, tin, address, phone, email,
         industry: companyType ? COMPANY_TYPES[companyType].label : req.body.industry,
         taxType: taxType || null,
+        ...(req.user.role === 'SUPER_ADMIN' && deploymentType && { deploymentType }),
         booksStartDate: booksStartDate ? new Date(booksStartDate) : null,
         licenseStatus: 'PENDING',
         createdByUserId: req.user.id,
@@ -212,12 +215,15 @@ exports.update = async (req, res, next) => {
   try {
     const id = Number(req.params.id);
     await assertBusinessDataAccess(req.user, id);
-    const { name, tin, address, phone, email, industry, isActive, taxType, booksStartDate } = req.body;
+    const { name, tin, address, phone, email, industry, isActive, taxType, booksStartDate, deploymentType } = req.body;
     if (taxType && !TAX_TYPES.includes(taxType)) throw createError('Invalid tax type', 400);
+    if (deploymentType && !DEPLOYMENT_TYPES.includes(deploymentType)) throw createError('Invalid deployment type', 400);
     const biz = await prisma.business.update({
       where: { id },
       data: {
         name, tin, address, phone, email, industry, isActive,
+        // Operator-only (SUPER_ADMIN): cloud vs local installation. '' clears it.
+        ...(req.user.role === 'SUPER_ADMIN' && deploymentType !== undefined && { deploymentType: deploymentType || null }),
         // '' clears it; undefined (field not sent) leaves it alone.
         taxType: taxType === '' ? null : taxType,
         // Only touch the cutover date when the client actually sent it, so a
@@ -369,6 +375,45 @@ exports.requestActivation = async (req, res, next) => {
     const superAdmins = await prisma.user.findMany({ where: { role: 'SUPER_ADMIN' } });
     mailer.sendActivationRequestNotice(biz, req.user, superAdmins.map((u) => u.email));
     res.json({ requestedAt: new Date() });
+  } catch (err) { next(err); }
+};
+
+// ─── Move a local installation to the cloud (SUPER_ADMIN, online server only) ───
+// The client asked to use the hosted Finara instead of their installed copy. Requirement: a paid-through
+// date in the future (the cloud plan). The business becomes ACTIVE here and CLOUD; the installed copy
+// is told MOVED_TO_CLOUD on its next check (see installationController) and locks itself. Moving the
+// client's existing data is a separate step. The PC's Machine ID is released, kept in the event note.
+exports.moveToCloud = async (req, res, next) => {
+  try {
+    if (process.env.LOCAL_EDITION === '1') throw createError('Only the online server can move a business to the cloud', 400);
+    const id = Number(req.params.id);
+    const biz = await prisma.business.findUnique({ where: { id } });
+    if (!biz) throw createError('Business not found', 404);
+    const isLocal = biz.deploymentType === 'LOCAL' || (biz.deploymentType !== 'CLOUD' && !!biz.machineId);
+    if (!isLocal) throw createError('This business is already on the cloud', 400);
+
+    const raw = req.body.paidUntil || biz.paidUntil;
+    const paidUntil = raw ? new Date(raw) : null;
+    if (!paidUntil || Number.isNaN(paidUntil.getTime()) || paidUntil <= new Date()) {
+      throw createError('Set a paid-through date in the future for the cloud plan', 400);
+    }
+    const note = String(req.body.note || '').trim().slice(0, 500);
+
+    const updated = await prisma.business.update({
+      where: { id },
+      data: {
+        deploymentType: 'CLOUD', paidUntil, machineId: null, suspendAt: null,
+        licenseStatus: 'ACTIVE', licenseActivatedAt: new Date(), licenseActivatedBy: req.user.id,
+      },
+    });
+    await prisma.licenseEvent.create({
+      data: {
+        businessId: id, eventType: 'MOVED_TO_CLOUD', actorUserId: req.user.id,
+        note: [`Moved from a local installation to the cloud${biz.machineId ? ` (released Machine ID ${biz.machineId})` : ''}`, note].filter(Boolean).join(' — '),
+      },
+    });
+    await recordAudit({ req, action: 'UPDATE', entity: 'Business', entityId: id, summary: `Moved "${biz.name}" from a local installation to the cloud` }).catch(() => {});
+    res.json(updated);
   } catch (err) { next(err); }
 };
 

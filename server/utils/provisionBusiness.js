@@ -45,6 +45,8 @@ async function rollbackBusiness(businessId) {
 // orders). Callers validate companyType/taxType first.
 async function createProvisionedBusiness({
   name, tin, address, phone, email, companyType, taxType, booksStartDate, ownerUserId, paidUntil = null,
+  // The online server hosts its businesses in the cloud; the installer's copy is the local one.
+  deploymentType = process.env.LOCAL_EDITION === '1' ? 'LOCAL' : 'CLOUD',
 }) {
   const code = `BIZ-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
   const biz = await prisma.business.create({
@@ -54,6 +56,7 @@ async function createProvisionedBusiness({
       taxType,
       booksStartDate: booksStartDate ? new Date(booksStartDate) : null,
       createdByUserId: ownerUserId,
+      deploymentType,
       ...(paidUntil && { paidUntil }),
     },
   });

@@ -1,10 +1,11 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Plus, Pencil, Users, Check, X, Building2, Trash2, RotateCcw, AlertTriangle, ShieldCheck, ShieldOff, Link as LinkIcon, Copy, Mail, Blocks } from 'lucide-react';
+import { Plus, Pencil, Users, Check, X, Building2, Trash2, RotateCcw, AlertTriangle, ShieldCheck, ShieldOff, Link as LinkIcon, Copy, Mail, Blocks, Cloud } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { businesses as bizApi, settings as settingsApi } from '@/lib/api';
 import { getUser } from '@/lib/auth';
+import { installStatus, timeAgo, INSTALL_FILTERS, matchesInstallFilter } from '@/lib/installStatus';
 
 // ── helpers ──────────────────────────────────────────────────────
 function Modal({ title, onClose, children }) {
@@ -44,12 +45,17 @@ export default function BusinessesPanel() {
   const [editBiz,    setEditBiz]    = useState(null);   // business object or 'new'
   const [manageId,   setManageId]   = useState(null);   // businessId for user mgmt
   const [bizUsers,   setBizUsers]   = useState([]);     // users in manageId business
-  const [form,       setForm]       = useState({ code:'', name:'', tin:'', address:'', phone:'', email:'', companyType:'', taxType:'', booksStartDate:'' });
+  const [form,       setForm]       = useState({ code:'', name:'', tin:'', address:'', phone:'', email:'', companyType:'', taxType:'', booksStartDate:'', deploymentType:'' });
   const [resetBiz,    setResetBiz]    = useState(null);   // business object mid-confirm
   const [resetPhrase, setResetPhrase] = useState('');
   const [resetting,   setResetting]   = useState(false);
 
+  const [moveBiz,   setMoveBiz]   = useState(null);   // local installation being moved to the cloud
+  const [movePaidUntil, setMovePaidUntil] = useState('');
+  const [moveNote,  setMoveNote]  = useState('');
+  const [moving,    setMoving]    = useState(false);
   const [search,        setSearch]        = useState('');     // matches code, name or Machine ID
+  const [installFilter, setInstallFilter] = useState('');     // '' | 'hosted' | 'local' | 'local-offline' (online server only)
   const [machineInput,  setMachineInput]  = useState('');       // Machine ID typed to activate/suspend an installed copy
   const [licenseBiz,    setLicenseBiz]    = useState(null);   // business object for the license panel
   const [licenseAction, setLicenseAction] = useState(null);   // 'activate' | 'suspend'
@@ -89,12 +95,12 @@ export default function BusinessesPanel() {
 
   // ── Business create/update ──────────────────────────────────
   function openCreate() {
-    setForm({ code:'', name:'', tin:'', address:'', phone:'', email:'', companyType:'', taxType:'', booksStartDate:'' });
+    setForm({ code:'', name:'', tin:'', address:'', phone:'', email:'', companyType:'', taxType:'', booksStartDate:'', deploymentType: LOCAL ? '' : 'CLOUD' });
     setEditBiz('new');
   }
 
   function openEdit(biz) {
-    setForm({ code: biz.code, name: biz.name, tin: biz.tin||'', address: biz.address||'', phone: biz.phone||'', email: biz.email||'', taxType: biz.taxType||'', booksStartDate: biz.booksStartDate?.split('T')[0] || '' });
+    setForm({ code: biz.code, name: biz.name, tin: biz.tin||'', address: biz.address||'', phone: biz.phone||'', email: biz.email||'', taxType: biz.taxType||'', booksStartDate: biz.booksStartDate?.split('T')[0] || '', deploymentType: biz.deploymentType||'' });
     setEditBiz(biz);
   }
 
@@ -158,6 +164,17 @@ export default function BusinessesPanel() {
   }
 
   useEffect(() => { setMachineInput(''); }, [licenseBiz?.id]);
+
+  async function confirmMoveToCloud() {
+    setMoving(true);
+    try {
+      await bizApi.moveToCloud(moveBiz.id, { paidUntil: movePaidUntil || undefined, note: moveNote || undefined });
+      toast.success(`${moveBiz.name} is now a cloud business. The installed copy will lock on its next check.`);
+      setMoveBiz(null);
+      load();
+    } catch (err) { toast.error(err.response?.data?.error || 'Could not move to the cloud'); }
+    finally { setMoving(false); }
+  }
 
   async function cancelScheduledSuspension() {
     if (!confirm(`Cancel the scheduled suspension of ${licenseBiz.name}?`)) return;
@@ -279,12 +296,19 @@ export default function BusinessesPanel() {
       )}
 
       {isSuperAdmin && (
-        <input
-          className="input mb-3 max-w-md"
-          placeholder="Search code, name or Machine ID (e.g. BIZ-0A7622)"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
+        <div className="flex flex-wrap gap-2 mb-3">
+          <input
+            className="input max-w-md flex-1 min-w-[14rem]"
+            placeholder="Search code, name or Machine ID (e.g. BIZ-0A7622)"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+          {!LOCAL && (
+            <select className="input w-auto" value={installFilter} onChange={(e) => setInstallFilter(e.target.value)} aria-label="Installation type">
+              {INSTALL_FILTERS.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
+            </select>
+          )}
+        </div>
       )}
 
       {loading ? (
@@ -295,7 +319,7 @@ export default function BusinessesPanel() {
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-gray-100 dark:border-gray-800">
-                {['Code','Name','Type','TIN','Status','License','Actions'].map((h) => (
+                {['Code','Name','Type','TIN','Status','License', ...(LOCAL ? [] : ['Install']), 'Actions'].map((h) => (
                   <th key={h} className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">{h}</th>
                 ))}
               </tr>
@@ -303,7 +327,8 @@ export default function BusinessesPanel() {
             <tbody className="divide-y divide-gray-50 dark:divide-gray-800">
               {list.filter((biz) => {
                 const q = search.trim().toLowerCase();
-                return !q || [biz.code, biz.name, biz.machineId].some((v) => String(v || '').toLowerCase().includes(q));
+                return (!q || [biz.code, biz.name, biz.machineId].some((v) => String(v || '').toLowerCase().includes(q)))
+                  && (LOCAL || matchesInstallFilter(biz, installFilter));
               }).map((biz) => (
                 <tr key={biz.id} className="hover:bg-gray-50 dark:hover:bg-gray-800/50">
                   <td className="px-4 py-3 font-mono text-xs font-semibold text-blue-600 dark:text-blue-400">{biz.code}</td>
@@ -324,6 +349,21 @@ export default function BusinessesPanel() {
                       <span className="badge badge-blue ml-1.5" title={`Requested by ${biz.activationRequestedBy || 'the client'} on ${fmtDay(biz.activationRequestedAt)}`}>Activation requested</span>
                     )}
                   </td>
+                  {!LOCAL && (() => {
+                    const inst = installStatus(biz);
+                    return (
+                      <td className="px-4 py-3">
+                        <span className={`badge ${inst.cls}`}>{inst.label}</span>
+                        {inst.kind.startsWith('local') && (
+                          <div className="text-[10px] text-gray-400 mt-1"
+                            title={biz.installedAt ? `Installed ${fmtDay(biz.installedAt)}` : undefined}>
+                            {biz.lastSeenAt ? `last seen ${timeAgo(biz.lastSeenAt)}` : 'no check-in yet'}
+                            {biz.localVersion ? ` · v${biz.localVersion}` : ''}
+                          </div>
+                        )}
+                      </td>
+                    );
+                  })()}
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-2">
                       {/* A client's company is private to its owners: the operator
@@ -355,6 +395,12 @@ export default function BusinessesPanel() {
                       <button onClick={() => { setLicenseBiz(biz); setLicenseAction(null); setLicenseNote(''); setLinkAmount(''); setLinkDescription(''); }} className="btn-secondary py-1 px-2 text-xs flex items-center gap-1">
                         <ShieldCheck className="w-3 h-3" /> License
                       </button>
+                      {isSuperAdmin && !LOCAL && installStatus(biz).kind.startsWith('local') && (
+                        <button onClick={() => { setMoveBiz(biz); setMovePaidUntil(biz.paidUntil ? biz.paidUntil.split('T')[0] : ''); setMoveNote(''); }}
+                          className="btn-secondary py-1 px-2 text-xs flex items-center gap-1" title="The client wants the hosted Finara instead of their installed copy">
+                          <Cloud className="w-3 h-3" /> Move to cloud
+                        </button>
+                      )}
                       {biz.code === 'DEMO' && (
                         <button
                           onClick={() => setResetBiz(biz)}
@@ -369,12 +415,36 @@ export default function BusinessesPanel() {
                 </tr>
               ))}
               {!list.length && (
-                <tr><td colSpan={7} className="px-4 py-12 text-center text-gray-400">No businesses found</td></tr>
+                <tr><td colSpan={LOCAL ? 7 : 8} className="px-4 py-12 text-center text-gray-400">No businesses found</td></tr>
               )}
             </tbody>
           </table>
           </div>
         </div>
+      )}
+
+      {/* Move a local installation to the cloud (operator) */}
+      {moveBiz && (
+        <Modal title={`Move to cloud — ${moveBiz.name}`} onClose={() => setMoveBiz(null)}>
+          <div className="space-y-4">
+            <p className="text-sm text-gray-600 dark:text-gray-300">
+              The client will use the hosted Finara instead of their installed copy. The installed copy locks itself on its
+              next check and shows where to continue. This step does <strong>not</strong> copy the client&apos;s data over.
+            </p>
+            <div>
+              <label className="label">Cloud plan paid through *</label>
+              <input className="input" type="date" min={isoDay(1)} value={movePaidUntil} onChange={(e) => setMovePaidUntil(e.target.value)} />
+            </div>
+            <div>
+              <label className="label">Note (optional)</label>
+              <textarea className="input" rows={2} value={moveNote} onChange={(e) => setMoveNote(e.target.value)} placeholder="e.g. GCash ref #12345" />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button className="btn-secondary" onClick={() => setMoveBiz(null)}>Cancel</button>
+              <button className="btn-primary" disabled={moving || !movePaidUntil} onClick={confirmMoveToCloud}>{moving ? 'Moving…' : 'Move to cloud'}</button>
+            </div>
+          </div>
+        </Modal>
       )}
 
       {/* Create / Edit modal */}
@@ -433,6 +503,21 @@ export default function BusinessesPanel() {
                   <option value="NON_VAT">Non-VAT (percentage tax)</option>
                 </select>
               </div>
+              {isSuperAdmin && !LOCAL && (
+                <div>
+                  <label className="label">Deployment</label>
+                  <select className="input" value={form.deploymentType}
+                    onChange={e => setForm(f => ({ ...f, deploymentType: e.target.value }))}>
+                    <option value="">Not specified</option>
+                    <option value="CLOUD">Cloud — the client uses our hosted Finara</option>
+                    <option value="LOCAL">Local — installed on the client&apos;s PC</option>
+                  </select>
+                  <p className="text-[11px] text-gray-500 mt-1">
+                    What this client asked for. A local installation reports back here when it checks
+                    in, so you can see whether it is online.
+                  </p>
+                </div>
+              )}
               <div>
                 <label className="label">Books Start Date</label>
                 <input className="input" type="date" value={form.booksStartDate}

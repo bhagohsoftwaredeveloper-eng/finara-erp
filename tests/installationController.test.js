@@ -80,6 +80,69 @@ describe('installations — modules and details', () => {
     prisma.business.findUnique.mockResolvedValue({ id: 5, code: 'BIZ-1', machineId: MID, industry: null, licenseStatus: 'PENDING' });
     prisma.business.update.mockImplementation(({ data }) => Promise.resolve({ id: 5, code: 'BIZ-1', machineId: MID, licenseStatus: 'PENDING', ...data }));
     await run(ctrl.register, { code: 'BIZ-1', name: 'X', machineId: MID, industry: 'School' });
-    expect(prisma.business.update.mock.calls[0][0].data).toEqual({ industry: 'School' });
+    expect(prisma.business.update.mock.calls[0][0].data).toMatchObject({ industry: 'School' });
+  });
+});
+
+describe('installations — check-in tracking', () => {
+  test('register stamps installedAt, lastSeenAt and the reported version on a new business', async () => {
+    prisma.business.findUnique.mockResolvedValue(null);
+    prisma.business.create.mockImplementation(({ data }) => Promise.resolve({ id: 9, ...data }));
+    await run(ctrl.register, { code: 'BIZ-0A7622', name: 'X', machineId: MID, appVersion: '1.1.2' });
+    const data = prisma.business.create.mock.calls[0][0].data;
+    expect(data.installedAt).toBeInstanceOf(Date);
+    expect(data.lastSeenAt).toBeInstanceOf(Date);
+    expect(data.localVersion).toBe('1.1.2');
+  });
+
+  test('status updates lastSeenAt/version but keeps the first installedAt', async () => {
+    const first = new Date('2026-01-01');
+    prisma.business.findUnique.mockResolvedValue({ id: 4, code: 'BIZ-1', machineId: MID, licenseStatus: 'ACTIVE', installedAt: first, localVersion: '1.0.0' });
+    prisma.business.update.mockResolvedValue({});
+    expect(await run(ctrl.status, { code: 'BIZ-1', machineId: MID, appVersion: '1.1.2' })).toMatchObject({ valid: true });
+    const data = prisma.business.update.mock.calls[0][0].data;
+    expect(data.lastSeenAt).toBeInstanceOf(Date);
+    expect(data.localVersion).toBe('1.1.2');
+    expect(data).not.toHaveProperty('installedAt');
+  });
+
+  test('a junk appVersion is ignored, and a failed tracking write does not break the answer', async () => {
+    prisma.business.findUnique.mockResolvedValue({ id: 4, code: 'BIZ-1', machineId: MID, licenseStatus: 'ACTIVE', installedAt: new Date() });
+    prisma.business.update.mockRejectedValue(new Error('db down'));
+    expect(await run(ctrl.status, { code: 'BIZ-1', machineId: MID, appVersion: '<script>' })).toMatchObject({ valid: true });
+    expect(prisma.business.update.mock.calls[0][0].data).not.toHaveProperty('localVersion');
+  });
+
+  test('a PC that does not match gets no check-in recorded', async () => {
+    prisma.business.findUnique.mockResolvedValue({ id: 4, code: 'BIZ-1', machineId: OTHER, licenseStatus: 'ACTIVE' });
+    await run(ctrl.status, { code: 'BIZ-1', machineId: MID });
+    expect(prisma.business.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('installations — deployment type', () => {
+  test('a business registered from an installed copy is marked LOCAL', async () => {
+    prisma.business.findUnique.mockResolvedValue(null);
+    prisma.business.create.mockImplementation(({ data }) => Promise.resolve({ id: 9, ...data }));
+    await run(ctrl.register, { code: 'BIZ-0A7622', name: 'X', machineId: MID });
+    expect(prisma.business.create.mock.calls[0][0].data.deploymentType).toBe('LOCAL');
+  });
+});
+
+describe('installations — moved to the cloud', () => {
+  test('status tells an installed copy of a CLOUD business that it moved, with where to go', async () => {
+    process.env.APP_URL = 'https://finara.example.com/';
+    prisma.business.findUnique.mockResolvedValue({ id: 4, code: 'BIZ-1', machineId: null, deploymentType: 'CLOUD', licenseStatus: 'ACTIVE' });
+    expect(await run(ctrl.status, { code: 'BIZ-1', machineId: MID }))
+      .toMatchObject({ valid: false, reason: 'MOVED_TO_CLOUD', cloudUrl: 'https://finara.example.com' });
+    delete process.env.APP_URL;
+  });
+
+  test('register does not bind a PC to a CLOUD business', async () => {
+    prisma.business.findUnique.mockResolvedValue({ id: 4, code: 'BIZ-1', machineId: null, deploymentType: 'CLOUD', licenseStatus: 'ACTIVE' });
+    prisma.business.update.mockResolvedValue(null);
+    const res = await run(ctrl.register, { code: 'BIZ-1', name: 'X', machineId: MID });
+    expect(prisma.business.update.mock.calls[0][0].data).not.toHaveProperty('machineId');
+    expect(res).toMatchObject({ valid: false, reason: 'MOVED_TO_CLOUD' });
   });
 });

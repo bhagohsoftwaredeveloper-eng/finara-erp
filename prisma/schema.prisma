@@ -23,6 +23,7 @@ enum LicenseEventType {
   REACTIVATED
   SUSPENSION_SCHEDULED
   SUSPENSION_CANCELLED
+  MOVED_TO_CLOUD
 }
 
 model Business {
@@ -46,6 +47,14 @@ model Business {
   paidUntil   DateTime?
   // Machine ID of the PC a local (installed) copy runs on; set when it registers online.
   machineId   String?   @db.VarChar(120)
+  // Online server: when a local installation first registered, when it last checked in, and the
+  // app version it reported. Null on a business that was never installed locally.
+  installedAt  DateTime?
+  lastSeenAt   DateTime?
+  localVersion String?   @db.VarChar(30)
+  // Operator-set: 'CLOUD' (runs on our hosted server) or 'LOCAL' (installed on the client's PC).
+  // Null = not set; then a registered Machine ID means local. See lib/installStatus.js.
+  deploymentType String? @db.VarChar(10)
   isActive    Boolean   @default(true)
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
