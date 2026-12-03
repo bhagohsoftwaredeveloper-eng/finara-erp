@@ -68,6 +68,33 @@ test.each([
   expect(prisma.business.update).not.toHaveBeenCalled();
 });
 
+test('hands back a license key for the new expiry when signing is configured', async () => {
+  const { privateKey } = require('crypto').generateKeyPairSync('ed25519');
+  process.env.LICENSE_SIGNING_KEY = privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64');
+  try {
+    const out = await run({ plan: 'MONTHLY', amount: 0 });
+    expect(out.licenseKey).toMatch(/^FIN1\./);
+  } finally { delete process.env.LICENSE_SIGNING_KEY; }
+});
+
+describe('showing the key again', () => {
+  const show = () => new Promise((resolve, reject) => {
+    ctrl.licenseKey({ params: { id: '3' } }, { json: resolve }, reject);
+  });
+
+  test('refuses a suspended or expired license', async () => {
+    prisma.business.findUnique.mockResolvedValue(install({ licenseStatus: 'SUSPENDED', paidUntil: new Date(Date.now() + DAY) }));
+    await expect(show()).rejects.toMatchObject({ statusCode: 400 });
+    prisma.business.findUnique.mockResolvedValue(install({ licenseStatus: 'ACTIVE', paidUntil: new Date(Date.now() - DAY) }));
+    await expect(show()).rejects.toMatchObject({ statusCode: 400 });
+  });
+
+  test('says so when the server cannot sign', async () => {
+    prisma.business.findUnique.mockResolvedValue(install({ licenseStatus: 'ACTIVE', paidUntil: new Date(Date.now() + DAY) }));
+    await expect(show()).rejects.toMatchObject({ statusCode: 503 });
+  });
+});
+
 test('is only for installed copies', async () => {
   prisma.business.findUnique.mockResolvedValue(install({ machineId: null }));
   await expect(run({ plan: 'MONTHLY', amount: 1 })).rejects.toMatchObject({ statusCode: 400 });

@@ -30,6 +30,19 @@ export default function InstallSubscription({ business, onSaved }) {
   const [reference, setReference] = useState('');
   const [prices, setPrices] = useState([]);
   const [busy, setBusy] = useState(false);
+  const [licenseKey, setLicenseKey] = useState('');
+
+  const showKey = async () => {
+    try {
+      const { data } = await bizApi.licenseKey(business.id);
+      setLicenseKey(data.licenseKey);
+    } catch (err) { toast.error(err.response?.data?.error || 'Could not get the license key'); }
+  };
+
+  const copyKey = async () => {
+    try { await navigator.clipboard.writeText(licenseKey); toast.success('License key copied'); }
+    catch { toast.error('Select the key and copy it manually'); }
+  };
 
   useEffect(() => {
     ordersApi.admin.prices().then(({ data }) => setPrices(Array.isArray(data) ? data : data.prices || [])).catch(() => {});
@@ -58,7 +71,9 @@ export default function InstallSubscription({ business, onSaved }) {
       });
       toast.success(`Valid until ${fmtDay(data.paidUntil)}`);
       setReference('');
-      onSaved(data);
+      const { licenseKey: key, ...saved } = data;
+      setLicenseKey(key || '');
+      onSaved(saved);
     } catch (err) {
       toast.error(err.response?.data?.error || 'Could not save the subscription');
     } finally { setBusy(false); }
@@ -93,6 +108,15 @@ export default function InstallSubscription({ business, onSaved }) {
         {busy ? <Loader2 className="w-3 h-3 animate-spin" /> : <ShieldCheck className="w-3 h-3" />}
         {business.licenseStatus === 'ACTIVE' ? 'Renew' : 'Activate'}
       </button>
+      {licenseKey ? (
+        <div>
+          <label className="label">License key (paste into the installation)</label>
+          <textarea className="input font-mono text-[11px] break-all" rows={4} readOnly value={licenseKey} onFocus={(e) => e.target.select()} />
+          <button type="button" className="btn-secondary text-xs mt-2" onClick={copyKey}>Copy key</button>
+        </div>
+      ) : business.licenseStatus === 'ACTIVE' && running && (
+        <button type="button" className="text-xs text-blue-600 hover:underline block" onClick={showKey}>Show license key</button>
+      )}
     </form>
   );
 }

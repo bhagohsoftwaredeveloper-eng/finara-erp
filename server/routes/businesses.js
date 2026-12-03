@@ -28,6 +28,7 @@ router.post('/',           adminOnly,        ctrl.create);
 router.put('/:id',         adminOnly,        ctrl.update);
 router.patch('/:id/license', authorize('SUPER_ADMIN'), ctrl.updateLicense);
 router.post('/:id/license/subscription', authorize('SUPER_ADMIN'), ctrl.subscribe);
+router.get('/:id/license/key', authorize('SUPER_ADMIN'), ctrl.licenseKey);
 router.post('/:id/move-to-cloud', authorize('SUPER_ADMIN'), ctrl.moveToCloud);
 router.delete('/:id/license/schedule', authorize('SUPER_ADMIN'), ctrl.cancelScheduledSuspension);
 router.post('/:id/license/payment-link', authorize('SUPER_ADMIN'), ctrl.generatePaymentLink);

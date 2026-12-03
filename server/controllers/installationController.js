@@ -7,6 +7,7 @@ const prisma = require('../config/database');
 const { createError } = require('../middleware/errorHandler');
 const { isDue, applyDueSuspension } = require('../utils/licenseSchedule');
 const { readModules } = require('./permissionsController');
+const { publicKeyBase64 } = require('../utils/licenseKey');
 
 const CODE_RE = /^[A-Z0-9][A-Z0-9-]{2,19}$/;
 const MACHINE_RE = /^[0-9a-f]{32}\.[0-9a-f]{32}\.[0-9a-f]{32}$/i;
@@ -38,8 +39,14 @@ function seenFields(biz, body, now = new Date()) {
   };
 }
 
-// What the installation needs to know: is it licensed right now?
+// What the installation needs to know: is it licensed right now? It also gets the public key
+// that verifies pasted license keys, so nothing has to be configured on its side.
 async function statusOf(biz) {
+  const licensePublicKey = await publicKeyBase64().catch(() => null);
+  return { ...(await licenseOf(biz)), ...(licensePublicKey && { licensePublicKey }) };
+}
+
+async function licenseOf(biz) {
   if (isDue(biz) && (await applyDueSuspension(biz).catch(() => false))) biz = { ...biz, licenseStatus: 'SUSPENDED' };
   // The operator controls the installed copy's modules from Settings > Businesses here; it applies them on its next check.
   const modules = await readModules(biz.id).catch(() => undefined);

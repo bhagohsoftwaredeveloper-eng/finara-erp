@@ -9,6 +9,8 @@ const { isDue, parseEffective, applyDueSuspension } = require('../utils/licenseS
 const { readModules, writeModules } = require('./permissionsController');
 const paymongo = require('../utils/paymongo');
 const { computePaidUntil } = require('../utils/orderPricing');
+const { signLicenseKey, signingConfigured } = require('../utils/licenseKey');
+const logger = require('../utils/logger');
 const { postSubscriptionPayment } = require('../utils/subscriptionGL');
 
 const LICENSE_TRANSITIONS = {
@@ -300,7 +302,24 @@ exports.subscribe = async (req, res, next) => {
         kind: paidBefore ? 'RENEWAL' : 'NEW', userId: req.user.id,
       });
     }
-    res.json(updated);
+    // The same grant as a pasteable key, for installs that cannot (or should not wait to) check in.
+    // A signing problem must not fail a payment that is already recorded; "Show license key" retries.
+    const key = await signLicenseKey(updated).catch((err) => { logger.error(`[license-key] ${err.message}`); return null; });
+    res.json({ ...updated, licenseKey: key });
+  } catch (err) { next(err); }
+};
+
+// Shows the key for the current paid-up period again.
+exports.licenseKey = async (req, res, next) => {
+  try {
+    const biz = await prisma.business.findUnique({ where: { id: Number(req.params.id) } });
+    if (!biz) throw createError('Business not found', 404);
+    if (!biz.machineId) throw createError('License keys are for installed copies only', 400);
+    if (biz.licenseStatus !== 'ACTIVE' || !biz.paidUntil || biz.paidUntil <= new Date()) {
+      throw createError('There is no running subscription. Activate or renew it first.', 400);
+    }
+    if (!signingConfigured()) throw createError('License signing is not configured on this server (JWT_SECRET is missing).', 503);
+    res.json({ licenseKey: await signLicenseKey(biz), validUntil: biz.paidUntil });
   } catch (err) { next(err); }
 };
 
