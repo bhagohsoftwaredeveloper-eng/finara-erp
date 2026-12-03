@@ -5,6 +5,7 @@ import { Plus, Pencil, Users, Check, X, Building2, Trash2, RotateCcw, AlertTrian
 import toast from 'react-hot-toast';
 import { businesses as bizApi, settings as settingsApi } from '@/lib/api';
 import { getUser } from '@/lib/auth';
+import InstallSubscription from '@/components/settings/InstallSubscription';
 import { installStatus, timeAgo, INSTALL_FILTERS, matchesInstallFilter } from '@/lib/installStatus';
 
 // ── helpers ──────────────────────────────────────────────────────
@@ -647,6 +648,11 @@ export default function BusinessesPanel() {
           {/* Both license-administration panels are SUPER_ADMIN-only — only a
               SUPER_ADMIN can see a non-ACTIVE business in this list at all, and the
               payment-link + manual-activation routes are both SUPER_ADMIN-gated. */}
+          {isSuperAdmin && !LOCAL && licenseBiz.machineId && (
+            <InstallSubscription key={licenseBiz.id} business={licenseBiz}
+              onSaved={(data) => { setLicenseBiz((b) => ({ ...b, ...data })); load(); }} />
+          )}
+
           {isSuperAdmin && !LOCAL && licenseBiz.machineId && (
             <div className="border border-gray-200 dark:border-gray-700 rounded-lg p-4">
               <p className="text-sm font-medium text-gray-800 dark:text-gray-200 mb-3">Installed copy &mdash; activate by Machine ID</p>

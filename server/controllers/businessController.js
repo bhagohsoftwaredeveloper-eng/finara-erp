@@ -8,6 +8,8 @@ const { recordAudit } = require('../utils/audit');
 const { isDue, parseEffective, applyDueSuspension } = require('../utils/licenseSchedule');
 const { readModules, writeModules } = require('./permissionsController');
 const paymongo = require('../utils/paymongo');
+const { computePaidUntil } = require('../utils/orderPricing');
+const { postSubscriptionPayment } = require('../utils/subscriptionGL');
 
 const LICENSE_TRANSITIONS = {
   PENDING:   { ACTIVE: 'ACTIVATED' },
@@ -240,6 +242,68 @@ exports.update = async (req, res, next) => {
   } catch (err) { next(err); }
 };
 
+// ─── Plan + payment for an installed copy (manual, SUPER_ADMIN only) ──
+// One step: records the payment, extends paidUntil (the copy reads it as its expiry), activates
+// the license and schedules the lock GRACE_DAYS after expiry. Renewing early keeps the days left.
+const GRACE_DAYS = 3;
+const INSTALL_PLANS = { MONTHLY: 'Monthly', YEARLY: 'Yearly', CUSTOM: 'Custom' };
+exports.subscribe = async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const { plan, validUntil } = req.body;
+    if (!INSTALL_PLANS[plan]) throw createError('plan must be MONTHLY, YEARLY or CUSTOM', 400);
+    const amount = req.body.amount === '' || req.body.amount == null ? NaN : Number(req.body.amount);
+    if (!Number.isFinite(amount) || amount < 0 || amount > 9999999999) throw createError('Enter the amount paid (0 or more)', 400);
+    const reference = String(req.body.reference || '').trim().slice(0, 100);
+
+    const biz = await prisma.business.findUnique({ where: { id } });
+    if (!biz) throw createError('Business not found', 404);
+    if (!biz.machineId) throw createError('Subscriptions here are for installed copies only', 400);
+
+    const now = new Date();
+    let paidUntil;
+    if (plan === 'CUSTOM') {
+      paidUntil = /^\d{4}-\d{2}-\d{2}$/.test(String(validUntil)) ? new Date(`${validUntil}T23:59:59+08:00`) : null;
+      if (!paidUntil || Number.isNaN(paidUntil.getTime()) || paidUntil <= now) throw createError('Choose a future "valid until" date', 400);
+    } else {
+      paidUntil = computePaidUntil(biz.paidUntil && biz.paidUntil > now ? biz.paidUntil : now, plan);
+    }
+
+    const paidBefore = await prisma.licenseEvent.count({ where: { businessId: id, eventType: 'PAYMENT_RECEIVED' } });
+    const wasActive = biz.licenseStatus === 'ACTIVE';
+    const updated = await prisma.business.update({
+      where: { id },
+      data: {
+        paidUntil,
+        suspendAt: new Date(paidUntil.getTime() + GRACE_DAYS * 86400000),
+        licenseStatus: 'ACTIVE',
+        ...(!wasActive && { licenseActivatedAt: now, licenseActivatedBy: req.user.id }),
+      },
+    });
+
+    const payment = await prisma.licenseEvent.create({
+      data: {
+        businessId: id, eventType: 'PAYMENT_RECEIVED', amount, actorUserId: req.user.id,
+        note: `${INSTALL_PLANS[plan]} plan, valid until ${paidUntil.toISOString().slice(0, 10)}${reference ? `. Ref ${reference}` : ''}`,
+      },
+    });
+    if (!wasActive) {
+      await prisma.licenseEvent.create({
+        data: { businessId: id, eventType: LICENSE_TRANSITIONS[biz.licenseStatus]?.ACTIVE || 'ACTIVATED', actorUserId: req.user.id },
+      });
+      const owner = biz.createdByUserId ? await prisma.user.findUnique({ where: { id: biz.createdByUserId } }) : null;
+      mailer.sendLicenseActivatedNotice(updated, owner);
+    }
+    if (amount > 0) {
+      await postSubscriptionPayment({
+        order: { orderNo: `LIC-${payment.id}`, amount }, companyName: biz.name,
+        kind: paidBefore ? 'RENEWAL' : 'NEW', userId: req.user.id,
+      });
+    }
+    res.json(updated);
+  } catch (err) { next(err); }
+};
+
 // ─── License transition (manual, SUPER_ADMIN only) ────────────────
 exports.updateLicense = async (req, res, next) => {
   try {
@@ -292,7 +356,7 @@ exports.updateLicense = async (req, res, next) => {
     const updated = await prisma.business.update({
       where: { id },
       data: isActivating
-        ? { licenseStatus: status, licenseActivatedAt: new Date(), licenseActivatedBy: req.user.id, ...(rebindNote && { machineId: givenMachineId }) }
+        ? { licenseStatus: status, licenseActivatedAt: new Date(), licenseActivatedBy: req.user.id, ...(rebindNote && { machineId: givenMachineId }), ...(biz.machineId && biz.paidUntil && biz.paidUntil < new Date() && { paidUntil: null }) }
         : { licenseStatus: status, ...(biz.suspendAt && { suspendAt: null }) },
     });
 
